@@ -1,0 +1,18 @@
+uuid: f4b9b33b-c252-4a0f-bce4-cae614b7d1c8
+langcode: en
+status: true
+dependencies:
+  module:
+    - menu_ui
+third_party_settings:
+  menu_ui:
+    available_menus:
+      - main
+    parent: 'main:'
+name: 'News Article'
+type: news_article
+description: null
+help: null
+new_revision: false
+preview_mode: 1
+display_submitted: false
