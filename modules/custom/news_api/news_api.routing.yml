@@ -1,0 +1,16 @@
+news_api.articles:
+  path: '/api/v1/news'
+  defaults:
+    _controller: '\Drupal\news_api\Controller\NewsApiController::getNews'
+  requirements:
+    _permission: 'access content'
+  methods: [GET]
+
+news_api.article_detail:
+  path: '/api/v1/news/{id}'
+  defaults:
+    _controller: '\Drupal\news_api\Controller\NewsApiController::getArticle'
+  requirements:
+    _permission: 'access content'
+    id: '\d+'
+  methods: [GET]

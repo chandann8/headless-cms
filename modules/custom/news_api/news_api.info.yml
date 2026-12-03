@@ -1,0 +1,10 @@
+name: 'News API'
+type: module
+description: 'Provides custom REST endpoints for the headless React NewsApp.'
+package: Custom
+core_version_requirement: ^10 || ^11
+dependencies:
+  - drupal:node
+  - drupal:taxonomy
+  - drupal:file
+  - drupal:link

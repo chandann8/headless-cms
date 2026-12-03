@@ -1,0 +1,21 @@
+# Ignore Composer-managed dependencies and Drupal core
+/vendor/
+/core/
+/modules/contrib/
+/themes/contrib/
+/profiles/contrib/
+/libraries/
+
+# Ignore sensitive local settings (DB credentials, hash salt)
+/sites/*/settings.php
+/sites/*/settings.local.php
+/sites/*/services.local.yml
+
+# Ignore user-uploaded files and images
+/sites/*/files/
+/sites/simpletest/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/

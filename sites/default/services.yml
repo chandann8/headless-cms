@@ -1,0 +1,9 @@
+parameters:
+  cors.config:
+    enabled: true
+    allowedHeaders: ['*']
+    allowedMethods: ['GET']
+    allowedOrigins: ['*']
+    exposedHeaders: false
+    maxAge: 1000
+    supportsCredentials: false
