@@ -2,8 +2,8 @@ parameters:
   cors.config:
     enabled: true
     allowedHeaders: ['*']
-    allowedMethods: ['GET']
-    allowedOrigins: ['*']
-    exposedHeaders: false
+    allowedMethods: ['GET', 'OPTIONS']
+    allowedOrigins: ['http://localhost:3000']
+    exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'Retry-After']
     maxAge: 1000
     supportsCredentials: false

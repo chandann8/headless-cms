@@ -44,12 +44,13 @@ final class NewsApiController extends ControllerBase {
   }
 
   /**
-   * Returns paginated news articles filtered by category.
+   * Returns paginated news articles filtered by category and optional search query.
    *
-   * Example: GET /api/v1/news?category=technology&page=1&limit=6
+   * Example: GET /api/v1/news?category=technology&q=ai&page=1&limit=6
    */
   public function getNews(Request $request): CacheableJsonResponse {
     $category = strtolower(trim((string) $request->query->get('category', 'general')));
+    $search = trim((string) $request->query->get('q', ''));
     $page = max(1, (int) $request->query->get('page', 1));
     $limit = min(50, max(1, (int) $request->query->get('limit', 6)));
     $offset = ($page - 1) * $limit;
@@ -63,6 +64,13 @@ final class NewsApiController extends ControllerBase {
 
     if ($category !== '' && $category !== 'general') {
       $query->condition('field_category.entity:taxonomy_term.name', $category, 'LIKE');
+    }
+
+    if ($search !== '') {
+      $orGroup = $query->orConditionGroup()
+        ->condition('title', $search, 'CONTAINS')
+        ->condition('field_description', $search, 'CONTAINS');
+      $query->condition($orGroup);
     }
 
     // Count total matching articles for pagination.
@@ -114,6 +122,7 @@ final class NewsApiController extends ControllerBase {
         'imageUrl' => $imageUrl,
         'newsUrl' => $newsUrl,
         'category' => $categoryName,
+        'author' => $node->getOwner()?->getDisplayName() ?? 'Editorial',
         'publishedAt' => date('c', (int) $node->getCreatedTime()),
       ];
     }
@@ -131,6 +140,7 @@ final class NewsApiController extends ControllerBase {
       ->setCacheTags(array_unique($cacheTags))
       ->setCacheContexts([
         'url.query_args:category',
+        'url.query_args:q',
         'url.query_args:page',
         'url.query_args:limit',
       ]);
