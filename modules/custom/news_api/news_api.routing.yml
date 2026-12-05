@@ -1,8 +1,18 @@
+news_api.login:
+  path: '/api/v1/login'
+  defaults:
+    _controller: '\Drupal\news_api\Controller\NewsApiController::login'
+  methods: [POST, OPTIONS]
+  requirements:
+    _access: 'TRUE'
+  options:
+    no_cache: 'TRUE'
+    
 news_api.get_news:
   path: '/api/v1/news'
   defaults:
     _controller: '\Drupal\news_api\Controller\NewsApiController::getNews'
-  methods: [GET]
+  methods: [GET, OPTIONS]
   requirements:
     _access: 'TRUE'
   options:
@@ -12,7 +22,7 @@ news_api.get_article:
   path: '/api/v1/news/{id}'
   defaults:
     _controller: '\Drupal\news_api\Controller\NewsApiController::getArticle'
-  methods: [GET]
+  methods: [GET, OPTIONS]
   requirements:
     _access: 'TRUE'
     id: '\d+'

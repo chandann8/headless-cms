@@ -22,7 +22,8 @@
         "drupal/core-recipe-unpack": "^11.4",
         "drupal/core-recommended": "^11.4",
         "drupal/core-vendor-hardening": "^11.4",
-        "drush/drush": "^13.8"
+        "drush/drush": "^13.8",
+        "firebase/php-jwt": "^7.2"
     },
     "conflict": {
         "drupal/drupal": "*"

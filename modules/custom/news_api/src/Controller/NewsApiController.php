@@ -9,28 +9,46 @@ use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileUrlGeneratorInterface;
+use Drupal\Core\Flood\FloodInterface;
+use Drupal\Core\Site\Settings;
+use Drupal\user\UserAuthInterface;
+use Firebase\JWT\ExpiredException;
+use Firebase\JWT\JWT;
+use Firebase\JWT\Key;
 use Symfony\Component\DependencyInjection\ContainerInterface;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
- * Custom API controller for headless NewsApp articles.
+ * Custom API controller for headless NewsApp articles with JWT auth and rate limiting.
  */
 final class NewsApiController extends ControllerBase {
 
   /**
-   * The file URL generator service.
+   * Max allowed API requests per time window per user.
    */
-  protected FileUrlGeneratorInterface $fileUrlGenerator;
+  private const RATE_LIMIT_THRESHOLD = 60;
+
+  /**
+   * Rate limit window in seconds.
+   */
+  private const RATE_LIMIT_WINDOW = 60;
+
+  /**
+   * JWT time-to-live in seconds (1 hour).
+   */
+  private const JWT_TTL = 3600;
 
   /**
    * Constructs a NewsApiController object.
    */
   public function __construct(
     EntityTypeManagerInterface $entity_type_manager,
-    FileUrlGeneratorInterface $file_url_generator,
+    protected FileUrlGeneratorInterface $fileUrlGenerator,
+    protected UserAuthInterface $userAuth,
+    protected FloodInterface $flood,
   ) {
     $this->entityTypeManager = $entity_type_manager;
-    $this->fileUrlGenerator = $file_url_generator;
   }
 
   /**
@@ -40,7 +58,74 @@ final class NewsApiController extends ControllerBase {
     return new static(
       $container->get('entity_type.manager'),
       $container->get('file_url_generator'),
+      $container->get('user.auth'),
+      $container->get('flood'),
     );
+  }
+
+  /**
+   * Authenticates a Drupal user once and returns a signed JWT.
+   *
+   * Example: POST /api/v1/login  Body: { "username": "...", "password": "..." }
+   */
+  public function login(Request $request): JsonResponse {
+    if ($request->getMethod() === 'OPTIONS') {
+      return new JsonResponse(null, 204);
+    }
+
+    $clientIp = $request->getClientIp() ?? 'unknown';
+
+    // Rate limit failed login attempts by IP (max 10 per 5 minutes).
+    if (!$this->flood->isAllowed('news_api.failed_auth', 10, 300, $clientIp)) {
+      return $this->errorResponse('Too many login attempts. Try again later.', 429, [
+        'Retry-After' => '300',
+      ]);
+    }
+
+    $data = json_decode($request->getContent(), TRUE);
+    $username = trim((string) ($data['username'] ?? ''));
+    $password = (string) ($data['password'] ?? '');
+
+    if ($username === '' || $password === '') {
+      return $this->errorResponse('Username and password are required.', 400);
+    }
+
+    $uid = $this->userAuth->authenticate($username, $password);
+    if (!$uid) {
+      $this->flood->register('news_api.failed_auth', 300, $clientIp);
+      return $this->errorResponse('Invalid username or password.', 401);
+    }
+
+    $account = $this->entityTypeManager->getStorage('user')->load($uid);
+    if (!$account || !$account->isActive()) {
+      return $this->errorResponse('User account is blocked or inactive.', 403);
+    }
+
+    $secret = (string) Settings::get('news_api_jwt_secret', '');
+    if ($secret === '') {
+      return $this->errorResponse('JWT secret is not configured on the server.', 500);
+    }
+
+    $now = time();
+    $payload = [
+      'iss' => $request->getSchemeAndHttpHost(),
+      'iat' => $now,
+      'exp' => $now + self::JWT_TTL,
+      'sub' => (int) $uid,
+      'username' => $account->getAccountName(),
+    ];
+
+    $token = JWT::encode($payload, $secret, 'HS256');
+
+    return new JsonResponse([
+      'status' => 'ok',
+      'token' => $token,
+      'expiresIn' => self::JWT_TTL,
+      'user' => [
+        'uid' => (int) $uid,
+        'name' => $account->getDisplayName(),
+      ],
+    ]);
   }
 
   /**
@@ -48,7 +133,11 @@ final class NewsApiController extends ControllerBase {
    *
    * Example: GET /api/v1/news?category=technology&q=ai&page=1&limit=6
    */
-  public function getNews(Request $request): CacheableJsonResponse {
+  public function getNews(Request $request): JsonResponse {
+    if ($errorResponse = $this->authenticateAndRateLimit($request)) {
+      return $errorResponse;
+    }
+
     $category = strtolower(trim((string) $request->query->get('category', 'general')));
     $search = trim((string) $request->query->get('q', ''));
     $page = max(1, (int) $request->query->get('page', 1));
@@ -73,11 +162,9 @@ final class NewsApiController extends ControllerBase {
       $query->condition($orGroup);
     }
 
-    // Count total matching articles for pagination.
     $countQuery = clone $query;
     $total = (int) $countQuery->count()->execute();
 
-    // Fetch current page slice.
     $nids = $query
       ->sort('created', 'DESC')
       ->range($offset, $limit)
@@ -139,6 +226,7 @@ final class NewsApiController extends ControllerBase {
     $cacheMetadata = (new CacheableMetadata())
       ->setCacheTags(array_unique($cacheTags))
       ->setCacheContexts([
+        'headers:Authorization',
         'url.query_args:category',
         'url.query_args:q',
         'url.query_args:page',
@@ -146,7 +234,6 @@ final class NewsApiController extends ControllerBase {
       ]);
 
     $response->addCacheableDependency($cacheMetadata);
-    $this->addCorsHeaders($response);
 
     return $response;
   }
@@ -156,16 +243,18 @@ final class NewsApiController extends ControllerBase {
    *
    * Example: GET /api/v1/news/5
    */
-  public function getArticle(int $id): CacheableJsonResponse {
+  public function getArticle(int $id, Request $request): JsonResponse {
+    if ($errorResponse = $this->authenticateAndRateLimit($request)) {
+      return $errorResponse;
+    }
+
     $node = $this->entityTypeManager->getStorage('node')->load($id);
 
     if (!$node || $node->bundle() !== 'news_article' || !$node->isPublished()) {
-      $notFound = new CacheableJsonResponse([
+      return new JsonResponse([
         'status' => 'error',
         'message' => 'Article not found.',
       ], 404);
-      $this->addCorsHeaders($notFound);
-      return $notFound;
     }
 
     $imageUrl = '';
@@ -189,7 +278,6 @@ final class NewsApiController extends ControllerBase {
       $description = (string) $node->get('field_description')->value;
     }
 
-    // Use the standard body field if it exists, otherwise fall back to description.
     $body = $description;
     if ($node->hasField('body') && !$node->get('body')->isEmpty()) {
       $body = (string) $node->get('body')->value;
@@ -216,17 +304,72 @@ final class NewsApiController extends ControllerBase {
     ]);
 
     $response->addCacheableDependency($node);
-    $this->addCorsHeaders($response);
 
     return $response;
   }
 
   /**
-   * Attaches CORS headers to the API response.
+   * Validates the Bearer JWT and enforces per-user rate limits.
+   *
+   * Returns a JsonResponse on failure, or NULL if the request is allowed.
    */
-  private function addCorsHeaders(CacheableJsonResponse $response): void {
-    $response->headers->set('Access-Control-Allow-Origin', '*');
-    $response->headers->set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  private function authenticateAndRateLimit(Request $request): ?JsonResponse {
+    if ($request->getMethod() === 'OPTIONS') {
+      return new JsonResponse(null, 204);
+    }
+
+    $authHeader = (string) $request->headers->get('Authorization', '');
+    if (!preg_match('/^Bearer\s+(\S+)$/i', $authHeader, $matches)) {
+      return $this->errorResponse('Missing or malformed Bearer token.', 401);
+    }
+
+    $secret = (string) Settings::get('news_api_jwt_secret', '');
+    if ($secret === '') {
+      return $this->errorResponse('JWT secret is not configured on the server.', 500);
+    }
+
+    try {
+      $decoded = JWT::decode($matches[1], new Key($secret, 'HS256'));
+    }
+    catch (ExpiredException) {
+      return $this->errorResponse('Token has expired. Please log in again.', 401);
+    }
+    catch (\Throwable) {
+      return $this->errorResponse('Invalid authentication token.', 401);
+    }
+
+    $uid = (int) ($decoded->sub ?? 0);
+    if ($uid <= 0) {
+      return $this->errorResponse('Invalid token subject.', 401);
+    }
+
+    // Enforce API rate limit per authenticated user.
+    $rateLimitId = 'user:' . $uid;
+    if (!$this->flood->isAllowed('news_api.request', self::RATE_LIMIT_THRESHOLD, self::RATE_LIMIT_WINDOW, $rateLimitId)) {
+      return $this->errorResponse('Rate limit exceeded. Please slow down.', 429, [
+        'Retry-After' => (string) self::RATE_LIMIT_WINDOW,
+      ]);
+    }
+
+    $this->flood->register('news_api.request', self::RATE_LIMIT_WINDOW, $rateLimitId);
+
+    return NULL;
+  }
+
+  /**
+   * Builds a standardized JSON error response.
+   */
+  private function errorResponse(string $message, int $status, array $extraHeaders = []): JsonResponse {
+    $response = new JsonResponse([
+      'status' => 'error',
+      'message' => $message,
+    ], $status);
+
+    foreach ($extraHeaders as $key => $value) {
+      $response->headers->set($key, $value);
+    }
+
+    return $response;
   }
 
 }
